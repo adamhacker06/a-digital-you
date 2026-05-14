@@ -6,19 +6,20 @@ let bgFrame = null;
 let needsBgCapture = true;
 
 let cellSize = 18;
+let autoCell = true;       // automatic cell-size mode (default). Toggle with 'a'.
+let autoCellMin = 1;       // smallest auto cell size
+let autoCellMax = 32;      // largest auto cell size
+let autoCellSpeed = 0.012; // how fast the size drifts (Perlin noise step per frame)
+let autoCellNoiseT = 0;    // Perlin noise time
 let threshold = 60;        // color-distance threshold for foreground
-let colorChance = 0.03;    // ~3% of foreground cells render as color
+let colorChance = 0.03;    // ~3% of foreground cells render as live color (boosted)
 let dropChance = 0.015;    // ~1.5% of foreground cells skipped (broken edge)
+let bgWhiteChance = 0.005; // fraction of cells held as pure white at any time
+let bgWhiteRefreshFrames = 90; // how often (in frames) to swap one white cell for another
+let whiteCells = new Set();    // persistent set of "white" cell indices (gx + gy * cols)
+let lastCols = 0, lastRows = 0;
+let bgFadeAmount = 0.88;   // 0..1: how much we lift background cells toward white (higher = fainter feed)
 let hudVisible = true;
-
-// curated saturated palette — reads well through diffusion paper
-const palette = [
-  [230, 30, 50],     // red
-  [255, 200, 0],     // yellow
-  [0, 180, 220],     // cyan
-  [220, 40, 180],    // magenta
-  [40, 200, 90],     // green
-];
 
 const VIDEO_W = 320;
 const VIDEO_H = 240;
@@ -90,9 +91,38 @@ function draw() {
     sampleY = 0;
   }
 
+  // Automatic cell-size mode: smoothly drift size with Perlin noise, with
+  // small additive jitter so it doesn't feel too regular.
+  if (autoCell) {
+    autoCellNoiseT += autoCellSpeed;
+    const n = noise(autoCellNoiseT);
+    const base = autoCellMin + (autoCellMax - autoCellMin) * n;
+    cellSize = Math.max(autoCellMin, Math.round(base));
+  }
+
   const cols = Math.ceil(width / cellSize);
   const rows = Math.ceil(height / cellSize);
   const thresholdSq = threshold * threshold * 3; // squared distance across 3 channels
+
+  // Maintain a stable set of "white" background cells. Reseed if the grid
+  // changed; otherwise just swap one out every bgWhiteRefreshFrames frames.
+  const totalCells = cols * rows;
+  const targetWhite = Math.max(1, Math.floor(totalCells * bgWhiteChance));
+  if (cols !== lastCols || rows !== lastRows) {
+    whiteCells = new Set();
+    while (whiteCells.size < targetWhite) {
+      whiteCells.add(Math.floor(Math.random() * totalCells));
+    }
+    lastCols = cols;
+    lastRows = rows;
+  } else if (frameCount % bgWhiteRefreshFrames === 0 && whiteCells.size > 0) {
+    // remove one random member, add one fresh one — slow drift
+    const arr = Array.from(whiteCells);
+    whiteCells.delete(arr[Math.floor(Math.random() * arr.length)]);
+    while (whiteCells.size < targetWhite) {
+      whiteCells.add(Math.floor(Math.random() * totalCells));
+    }
+  }
 
   for (let gy = 0; gy < rows; gy++) {
     for (let gx = 0; gx < cols; gx++) {
@@ -118,17 +148,33 @@ function draw() {
       const db = b - bb;
       const distSq = dr * dr + dg * dg + db * db;
 
-      if (distSq < thresholdSq) continue; // background, leave white
+      const px = gx * cellSize;
+      const py = gy * cellSize;
+
+      if (distSq < thresholdSq) {
+        // Background cell — barely visible live feed, with rare white punch-outs.
+        const cellIndex = gy * cols + gx;
+        if (whiteCells.has(cellIndex)) {
+          fill(255);
+        } else {
+          // lerp toward white by bgFadeAmount
+          const fr = r + (255 - r) * bgFadeAmount;
+          const fg = g + (255 - g) * bgFadeAmount;
+          const fb = b + (255 - b) * bgFadeAmount;
+          fill(fr, fg, fb);
+        }
+        rect(px, py, cellSize, cellSize);
+        continue;
+      }
 
       // Foreground cell.
       if (Math.random() < dropChance) continue;
 
-      const px = gx * cellSize;
-      const py = gy * cellSize;
-
       if (Math.random() < colorChance) {
-        const c = palette[Math.floor(Math.random() * palette.length)];
-        fill(c[0], c[1], c[2]);
+        // Use the live pixel's own color, but punch up saturation/contrast so
+        // it survives the diffusion paper.
+        const boosted = boostColor(r, g, b);
+        fill(boosted[0], boosted[1], boosted[2]);
       } else {
         fill(0);
       }
@@ -137,6 +183,24 @@ function draw() {
   }
 
   if (hudVisible) drawHud();
+}
+
+// Boost a sampled RGB toward the nearest pure-hue corner so it punches
+// through diffusion paper. Pull each channel away from the mid-gray of the
+// pixel: channels above the average get pushed up, ones below get pushed down.
+function boostColor(r, g, b) {
+  const avg = (r + g + b) / 3;
+  const amt = 1.6; // >1 = more saturated; tune for taste
+  const br = Math.max(0, Math.min(255, avg + (r - avg) * amt));
+  const bg = Math.max(0, Math.min(255, avg + (g - avg) * amt));
+  const bb = Math.max(0, Math.min(255, avg + (b - avg) * amt));
+  // Also lift overall brightness a bit so dim live pixels still read.
+  const lift = 30;
+  return [
+    Math.min(255, br + lift),
+    Math.min(255, bg + lift),
+    Math.min(255, bb + lift),
+  ];
 }
 
 function drawWaiting(msg) {
@@ -152,20 +216,27 @@ function drawHud() {
   textFont("system-ui");
   textSize(11);
   textAlign(LEFT, TOP);
-  text(`cell ${cellSize}  thr ${threshold}`, 8, 8);
+  text(`cell ${cellSize}${autoCell ? " (auto)" : ""}  thr ${threshold}`, 8, 8);
 }
 
 function keyPressed() {
   if (key === "b" || key === "B") {
     captureBackground();
+  } else if (key === "a" || key === "A") {
+    autoCell = !autoCell;
   } else if (key === "+" || key === "=") {
+    autoCell = false;
     cellSize = Math.min(60, cellSize + 2);
   } else if (key === "-" || key === "_") {
+    autoCell = false;
     cellSize = Math.max(4, cellSize - 2);
   } else if (key === "]") {
     threshold = Math.min(200, threshold + 5);
   } else if (key === "[") {
     threshold = Math.max(5, threshold - 5);
+  } else if (key === "f" || key === "F") {
+    const fs = fullscreen();
+    fullscreen(!fs);
   } else if (key === "h" || key === "H") {
     hudVisible = !hudVisible;
     const hint = document.getElementById("hint");
