@@ -11,10 +11,6 @@ _By Adam Hacker_
 
 ## Showcase / Description of Finished Piece
 
-<!-- Add screenshots or a screen recording of the piece in action here -->
-
-**Full Demo Video:** TO BE ADDED<!-- [Link to video]() -->
-
 "A Digital You" is an art piece that turns your live silhouette into a real-time pixelated imprint. At startup, the webcam takes a picture of a "clean" background frame. Then, anything that differs from the reference -- aka *you* -- gets drawn.
 
 Your figure is rendered as a grid of cells, with most being in black. Sometimes, rare flecks of color pull from the actual video feed, showing an imprint of your clothes, skin, surroundings, etc.
